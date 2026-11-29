@@ -42,7 +42,11 @@ struct DuoDashboardView: View {
     let state: Home.StateModel
     @Bindable var model: DuoDashboardModel
     let openSetting: (DuoInsightEngine.Setting) -> Void
+    let openDestination: (DuoSettingsAdvisor.Destination) -> Void
+    let connectHealth: () -> Void
     let openStatistics: () -> Void
+
+    @State private var showUnchanged = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -53,6 +57,8 @@ struct DuoDashboardView: View {
             VStack(alignment: .leading, spacing: 14) {
                 header
                 timeInRangeCard
+                recommendationsCard
+                lifeFactorsCard
                 statTiles
                 statusCard
                 profileCard
@@ -86,6 +92,7 @@ struct DuoDashboardView: View {
     private var timeInRangeCard: some View {
         card {
             if model.stats.hasData {
+                goalRow
                 HStack(spacing: 18) {
                     tirRing
                         .frame(width: 112, height: 112)
@@ -99,6 +106,23 @@ struct DuoDashboardView: View {
                 }
             } else {
                 emptyState(model.isLoading ? String(localized: "Loading…") : String(localized: "No glucose readings in this range yet."))
+            }
+        }
+    }
+
+    /// The score being optimized: time 70–140 and how close the average is to 100.
+    private var goalRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("\(Int(model.stats.tightRangePct.rounded()))%")
+                .font(.system(size: 30, weight: .bold, design: .rounded))
+                .foregroundStyle(Color.green)
+            Text("time 70–140")
+                .font(.subheadline.weight(.semibold))
+            Spacer()
+            if let mean = model.stats.mean {
+                Text("avg \(Int(mean.rounded()).formatted(for: units)) · goal \(100.formatted(for: units))")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -140,6 +164,155 @@ struct DuoDashboardView: View {
             Spacer(minLength: 8)
             Text(pct < 1 && pct > 0 ? String(format: "%.1f%%", pct) : "\(Int(pct.rounded()))%")
                 .font(.subheadline.monospacedDigit().weight(bold ? .semibold : .regular))
+        }
+    }
+
+    // MARK: - Recommendations
+
+    private var actionable: [DuoSettingsAdvisor.Review] {
+        model.advice.reviews.filter { $0.verdict == .change || $0.verdict == .heldForLows }
+    }
+
+    private var unchanged: [DuoSettingsAdvisor.Review] {
+        model.advice.reviews.filter { $0.verdict != .change && $0.verdict != .heldForLows }
+    }
+
+    private var recommendationsCard: some View {
+        card(title: String(localized: "Recommendations")) {
+            VStack(alignment: .leading, spacing: 12) {
+                if model.advice.lowGuardActive {
+                    Label(
+                        "Lows come first: changes that add insulin are held until time low is under 4% and under 54 is under 1%.",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if model.advice.reviews.isEmpty {
+                    emptyState(model.isLoading ? String(localized: "Reviewing your settings…") : String(localized: "No data to review yet."))
+                } else if actionable.isEmpty {
+                    Label("No changes recommended right now. Every setting was reviewed; details below.", systemImage: "checkmark.seal")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ForEach(DuoSettingsAdvisor.Group.allCases.filter { $0 != .unchanged }, id: \.self) { group in
+                        let items = actionable.filter { $0.group == group }
+                        if !items.isEmpty {
+                            Text(group.title.uppercased())
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            ForEach(items) { reviewRow($0) }
+                        }
+                    }
+                }
+
+                if !unchanged.isEmpty {
+                    DisclosureGroup(isExpanded: $showUnchanged) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(unchanged) { review in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack {
+                                        Text(review.name).font(.subheadline.weight(.medium))
+                                        Spacer()
+                                        Text(review.current).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                                    }
+                                    Text(review.evidence)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .padding(.top, 6)
+                    } label: {
+                        Text("Reviewed, no change (\(unchanged.count))").font(.subheadline)
+                    }
+                }
+
+                Text(
+                    "Based on the last \(model.advice.days) days. Change one setting at a time and give it 3 or more days before the next. Nothing is changed automatically; review changes with your diabetes care team."
+                )
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func reviewRow(_ review: DuoSettingsAdvisor.Review) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(review.name).font(.subheadline.weight(.semibold))
+                Spacer()
+                if review.verdict == .heldForLows {
+                    Text("On hold").font(.caption.weight(.semibold)).foregroundStyle(Color.red)
+                }
+            }
+            if let suggested = review.suggested {
+                HStack(spacing: 6) {
+                    Text(review.current).foregroundStyle(.secondary)
+                    Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                    Text(suggested).fontWeight(.semibold)
+                }
+                .font(.subheadline.monospacedDigit())
+            }
+            Text(review.evidence)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                openDestination(review.destination)
+            } label: {
+                Label("Open setting", systemImage: "slider.horizontal.3").font(.subheadline)
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.08)))
+    }
+
+    // MARK: - Life factors
+
+    private var lifeFactorsCard: some View {
+        card(title: String(localized: "Exercise, sleep & stress")) {
+            VStack(alignment: .leading, spacing: 10) {
+                if !model.healthConnected {
+                    Text("Connect Apple Health to see how workouts, sleep, heart rate variability, resting heart rate and steps affect your glucose. Trio only reads these; nothing is shared.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(action: connectHealth) {
+                        Label("Connect Apple Health", systemImage: "heart.text.square")
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                if model.advice.lifeFactors.isEmpty {
+                    if model.healthConnected {
+                        Text("No clear effects yet. Comparisons need at least 3 days on each side (for example, 3 short and 3 full nights of sleep).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    ForEach(model.advice.lifeFactors) { factor in
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(factor.title).font(.subheadline.weight(.semibold))
+                                Text(factor.finding)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } icon: {
+                            Image(systemName: factor.icon).foregroundStyle(Color.accentColor)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -349,7 +522,7 @@ struct DuoDashboardView: View {
     // MARK: - Insights
 
     private var insightsCard: some View {
-        card(title: String(localized: "Insights")) {
+        card(title: String(localized: "Summary & patterns")) {
             VStack(alignment: .leading, spacing: 12) {
                 if let summary = model.summary {
                     Text(summary)

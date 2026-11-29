@@ -1170,7 +1170,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Health App is used to store blood glucose, insulin and carbohydrates"
+            "value" : "Trio stores glucose, carbs and insulin in Health, and reads workouts, sleep, heart rate variability, resting heart rate and steps to show how they affect your glucose."
           }
         },
         "es" : {

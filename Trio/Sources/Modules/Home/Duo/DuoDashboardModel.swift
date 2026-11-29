@@ -44,6 +44,8 @@ import Observation
         var veryLowPct = 0.0
         var lowPct = 0.0
         var inRangePct = 0.0
+        /// Time 70–140 mg/dL: the score the dashboard optimizes.
+        var tightRangePct = 0.0
         var highPct = 0.0
         var veryHighPct = 0.0
         var mean: Double?
@@ -81,6 +83,8 @@ import Observation
     private(set) var stats = Stats()
     private(set) var profile: [HourProfile] = []
     private(set) var insights = DuoInsightEngine.Output()
+    private(set) var advice = DuoSettingsAdvisor.Output()
+    private(set) var healthConnected = DuoHealthContextReader.hasRequested
     private(set) var summary: String?
     private(set) var summaryUsesModel = false
     private(set) var isLoading = false
@@ -91,39 +95,102 @@ import Observation
     @ObservationIgnored private var carbRatios: [DuoInsightEngine.ScheduleSegment] = []
     @ObservationIgnored private var basalRates: [DuoInsightEngine.ScheduleSegment] = []
     @ObservationIgnored private var timeInRangeType: TimeInRangeType = .timeInTightRange
+    @ObservationIgnored private var determinations: [DuoSettingsAdvisor.Determination] = []
+    @ObservationIgnored private var boluses: [DuoSettingsAdvisor.Bolus] = []
+    @ObservationIgnored private var settings = DuoSettingsAdvisor.Settings()
+    @ObservationIgnored private var health = DuoHealthContext()
+    @ObservationIgnored private var units: GlucoseUnits = .mgdL
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
     /// Reads at most every 5 minutes unless forced; new readings barely move multi-day stats.
     func refresh(
-        carbRatios: CarbRatios?,
+        fileStorage: FileStorage?,
         basalProfile: [BasalProfileEntry],
         timeInRangeType: TimeInRangeType,
+        units: GlucoseUnits,
         force: Bool = false
     ) {
         if !force, let lastRefresh, Date().timeIntervalSince(lastRefresh) < 5 * 60 { return }
         self.timeInRangeType = timeInRangeType
-        self.carbRatios = (carbRatios?.schedule ?? []).map {
-            DuoInsightEngine.ScheduleSegment(startMinute: $0.offset, value: NSDecimalNumber(decimal: $0.ratio).doubleValue)
-        }
-        self.basalRates = basalProfile.map {
-            DuoInsightEngine.ScheduleSegment(startMinute: $0.minutes, value: NSDecimalNumber(decimal: $0.rate).doubleValue)
-        }
+        self.units = units
+        let snapshot = Self.settingsSnapshot(fileStorage: fileStorage, basalProfile: basalProfile)
+        settings = snapshot
+        carbRatios = snapshot.carbRatio
+        basalRates = snapshot.basal
 
         refreshTask?.cancel()
         refreshTask = Task {
             isLoading = true
             defer { isLoading = false }
             do {
+                async let fetchedHealth = DuoHealthContextReader.fetch(days: DuoInsightEngine.windowDays)
                 let fetched = try await Self.fetch(days: DuoInsightEngine.windowDays)
+                let healthResult = await fetchedHealth
                 guard !Task.isCancelled else { return }
                 readings = fetched.readings
                 carbs = fetched.carbs
+                determinations = fetched.determinations
+                boluses = fetched.boluses
+                health = healthResult
                 lastRefresh = Date()
                 await recompute()
             } catch {
                 warning(.ui, "Duo dashboard fetch failed", error: error)
             }
         }
+    }
+
+    /// Asks for read access to workouts, sleep, HRV, resting heart rate and steps, then reloads.
+    func connectHealth(fileStorage: FileStorage?, basalProfile: [BasalProfileEntry], timeInRangeType: TimeInRangeType, units: GlucoseUnits) async {
+        _ = await DuoHealthContextReader.requestAuthorization()
+        healthConnected = DuoHealthContextReader.hasRequested
+        refresh(fileStorage: fileStorage, basalProfile: basalProfile, timeInRangeType: timeInRangeType, units: units, force: true)
+    }
+
+    private static func settingsSnapshot(fileStorage: FileStorage?, basalProfile: [BasalProfileEntry]) -> DuoSettingsAdvisor.Settings {
+        func d(_ value: Decimal) -> Double { NSDecimalNumber(decimal: value).doubleValue }
+        var s = DuoSettingsAdvisor.Settings()
+        s.basal = basalProfile.map { .init(startMinute: $0.minutes, value: d($0.rate)) }
+        if let ratios = fileStorage?.retrieve(OpenAPS.Settings.carbRatios, as: CarbRatios.self) {
+            s.carbRatio = ratios.schedule.map { .init(startMinute: $0.offset, value: d($0.ratio)) }
+        }
+        if let isf = fileStorage?.retrieve(OpenAPS.Settings.insulinSensitivities, as: InsulinSensitivities.self) {
+            let factor = isf.units == .mmolL ? 18.0182 : 1
+            s.isf = isf.sensitivities.map { .init(startMinute: $0.offset, value: d($0.sensitivity) * factor) }
+        }
+        if let targets = fileStorage?.retrieve(OpenAPS.Settings.bgTargets, as: BGTargets.self) {
+            let factor = targets.units == .mmolL ? 18.0182 : 1
+            s.target = targets.targets.map { .init(startMinute: $0.offset, value: d($0.low) * factor) }
+        }
+        if let p = fileStorage?.retrieve(OpenAPS.Settings.preferences, as: Preferences.self) {
+            s.maxIOB = d(p.maxIOB)
+            s.maxSMBMinutes = d(p.maxSMBBasalMinutes)
+            s.maxUAMMinutes = d(p.maxUAMSMBBasalMinutes)
+            s.smbDeliveryRatio = d(p.smbDeliveryRatio)
+            s.autosensMax = d(p.autosensMax)
+            s.autosensMin = d(p.autosensMin)
+            s.dynamicISF = p.useNewFormula
+            s.sigmoid = p.sigmoid
+            s.adjustmentFactor = d(p.adjustmentFactor)
+            s.adjustmentFactorSigmoid = d(p.adjustmentFactorSigmoid)
+            s.enableUAM = p.enableUAM
+            s.enableSMBWithCOB = p.enableSMBWithCOB
+            s.enableSMBAlways = p.enableSMBAlways
+            s.enableSMBHighBG = p.enableSMB_high_bg
+            s.smbHighBGTarget = d(p.enableSMB_high_bg_target)
+            s.highTempTargetRaisesSensitivity = p.highTemptargetRaisesSensitivity
+            s.halfBasalExerciseTarget = d(p.halfBasalExerciseTarget)
+            s.threshold = d(p.threshold_setting)
+            s.maxCOB = d(p.maxCOB)
+            s.insulinPeakTime = d(p.insulinPeakTime)
+            s.useCustomPeakTime = p.useCustomPeakTime
+            s.min5mCarbImpact = d(p.min5mCarbimpact)
+            s.maxMealAbsorptionTime = d(p.maxMealAbsorptionTime)
+            s.smbInterval = d(p.smbInterval)
+            s.currentBasalSafetyMultiplier = d(p.currentBasalSafetyMultiplier)
+            s.maxDailySafetyMultiplier = d(p.maxDailySafetyMultiplier)
+        }
+        return s
     }
 
     private func recompute() async {
@@ -133,6 +200,15 @@ import Observation
         let carbRatios = self.carbRatios
         let basalRates = self.basalRates
         let tirType = self.timeInRangeType
+        let advisorInput = DuoSettingsAdvisor.Input(
+            readings: readings,
+            carbs: carbs,
+            determinations: determinations,
+            boluses: boluses,
+            settings: settings,
+            health: health,
+            units: units
+        )
 
         let result = await Task.detached(priority: .utility) {
             let start = Date().addingTimeInterval(-Double(range.days) * 86400)
@@ -145,12 +221,14 @@ import Observation
                 carbRatios: carbRatios,
                 basalRates: basalRates
             ))
-            return (stats, profile, insights)
+            let advice = DuoSettingsAdvisor.analyze(advisorInput)
+            return (stats, profile, insights, advice)
         }.value
 
         stats = result.0
         profile = result.1
         insights = result.2
+        advice = result.3
 
         guard stats.hasData else {
             summary = nil
@@ -174,9 +252,14 @@ import Observation
 
     // MARK: - Fetch
 
-    private nonisolated static func fetch(days: Int) async throws
-        -> (readings: [GlucoseReading], carbs: [DuoInsightEngine.CarbEvent])
-    {
+    private struct Fetched: Sendable {
+        let readings: [GlucoseReading]
+        let carbs: [DuoInsightEngine.CarbEvent]
+        let determinations: [DuoSettingsAdvisor.Determination]
+        let boluses: [DuoSettingsAdvisor.Bolus]
+    }
+
+    private nonisolated static func fetch(days: Int) async throws -> Fetched {
         let context = CoreDataStack.shared.newTaskContext()
         context.name = "DuoDashboardModel.fetch"
         let start = Calendar.current.date(byAdding: .day, value: -(days + 1), to: Date()) ?? Date()
@@ -202,7 +285,46 @@ import Observation
                       let date = row["date"] as? Date else { return nil }
                 return DuoInsightEngine.CarbEvent(date: date, grams: grams)
             }
-            return (readings, carbs)
+
+            func number(_ value: Any?) -> Double? { (value as? NSNumber)?.doubleValue }
+
+            let detRequest = NSFetchRequest<NSDictionary>(entityName: "OrefDetermination")
+            detRequest.predicate = NSPredicate(format: "timestamp >= %@ OR deliverAt >= %@", start as NSDate, start as NSDate)
+            detRequest.resultType = .dictionaryResultType
+            detRequest.propertiesToFetch = [
+                "timestamp", "deliverAt", "glucose", "iob", "cob", "insulinReq", "sensitivityRatio",
+                "rate", "scheduledBasal", "smbToDeliver", "enacted", "eventualBG", "reason"
+            ]
+            let determinations = try context.fetch(detRequest).compactMap { row -> DuoSettingsAdvisor.Determination? in
+                guard let date = (row["timestamp"] as? Date) ?? (row["deliverAt"] as? Date) else { return nil }
+                let reason = row["reason"] as? String ?? ""
+                return DuoSettingsAdvisor.Determination(
+                    date: date,
+                    glucose: number(row["glucose"]),
+                    iob: number(row["iob"]),
+                    cob: number(row["cob"]) ?? 0,
+                    insulinReq: number(row["insulinReq"]),
+                    sensitivityRatio: number(row["sensitivityRatio"]),
+                    rate: number(row["rate"]),
+                    scheduledBasal: number(row["scheduledBasal"]),
+                    smb: number(row["smbToDeliver"]) ?? 0,
+                    enacted: (row["enacted"] as? NSNumber)?.boolValue ?? false,
+                    eventualBG: number(row["eventualBG"]),
+                    maxIOBLimited: reason.contains("max_iob"),
+                    smbCapped: reason.contains("maxBolus")
+                )
+            }
+
+            let bolusRequest = NSFetchRequest<NSDictionary>(entityName: "BolusStored")
+            bolusRequest.predicate = NSPredicate(format: "pumpEvent.timestamp >= %@", start as NSDate)
+            bolusRequest.resultType = .dictionaryResultType
+            bolusRequest.propertiesToFetch = ["amount", "isSMB", "pumpEvent.timestamp"]
+            let boluses = try context.fetch(bolusRequest).compactMap { row -> DuoSettingsAdvisor.Bolus? in
+                guard let date = row["pumpEvent.timestamp"] as? Date, let amount = number(row["amount"]), amount > 0 else { return nil }
+                return DuoSettingsAdvisor.Bolus(date: date, amount: amount, isSMB: (row["isSMB"] as? NSNumber)?.boolValue ?? false)
+            }
+
+            return Fetched(readings: readings, carbs: carbs, determinations: determinations, boluses: boluses)
         }
     }
 
@@ -226,6 +348,7 @@ import Observation
         stats.veryLowPct = distribution.veryLowPct
         stats.lowPct = distribution.lowPct
         stats.inRangePct = distribution.inRangePct
+        stats.tightRangePct = Double(readings.filter { $0.value >= 70 && $0.value <= 140 }.count) / Double(readings.count) * 100
         stats.highPct = distribution.highPct
         stats.veryHighPct = distribution.veryHighPct
         stats.mean = mean

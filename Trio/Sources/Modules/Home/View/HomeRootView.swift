@@ -208,11 +208,18 @@ extension Home {
                 state: state,
                 model: duoDashboardModel,
                 openSetting: { setting in
-                    selectedTab = 3
-                    settingsPath.append(SearchResultTarget(
-                        screen: setting == .basal ? .basalProfileEditor : .crEditor,
-                        scrollLabel: ""
-                    ))
+                    openDuoDestination(setting == .basal ? .basal : .carbRatio)
+                },
+                openDestination: { openDuoDestination($0) },
+                connectHealth: {
+                    Task {
+                        await duoDashboardModel.connectHealth(
+                            fileStorage: state.fileStorage,
+                            basalProfile: state.basalProfile,
+                            timeInRangeType: state.settingsManager?.settings.timeInRangeType ?? .timeInTightRange,
+                            units: state.units
+                        )
+                    }
                 },
                 openStatistics: {
                     selectedTab = 3
@@ -229,11 +236,31 @@ extension Home {
 
         func refreshDuoDashboard(force: Bool) {
             duoDashboardModel.refresh(
-                carbRatios: state.fileStorage?.retrieve(OpenAPS.Settings.carbRatios, as: CarbRatios.self),
+                fileStorage: state.fileStorage,
                 basalProfile: state.basalProfile,
                 timeInRangeType: state.settingsManager?.settings.timeInRangeType ?? .timeInTightRange,
+                units: state.units,
                 force: force
             )
+        }
+
+        func openDuoDestination(_ destination: DuoSettingsAdvisor.Destination) {
+            let screen: Screen
+            switch destination {
+            case .basal: screen = .basalProfileEditor
+            case .carbRatio: screen = .crEditor
+            case .isf: screen = .isfEditor
+            case .targets: screen = .targetsEditor
+            case .unitsAndLimits: screen = .unitsAndLimits
+            case .smb: screen = .smbSettings
+            case .autosens: screen = .autosensSettings
+            case .dynamicISF: screen = .dynamicISF
+            case .algorithmAdvanced: screen = .algorithmAdvancedSettings
+            case .targetBehavior: screen = .targetBehavior
+            case .meal: screen = .mealSettings
+            }
+            selectedTab = 3
+            settingsPath.append(SearchResultTarget(screen: screen, scrollLabel: ""))
         }
 
         @ViewBuilder func mainViewElements(_ geo: GeometryProxy) -> some View {
