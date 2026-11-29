@@ -860,7 +860,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Camera is used to scan the code on your Dexcom sensor packaging."
+            "value" : "Trio uses the camera to scan the code on your Dexcom sensor packaging and to photograph meals for carb estimates. Meal photos stay on your iPhone."
           }
         }
       }
