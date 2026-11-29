@@ -5,6 +5,7 @@ enum ComplicationKind: String, CaseIterable, Identifiable {
     case gauge
     case iob
     case chart
+    case trend
     case loop
 
     var id: String { rawValue }
@@ -15,6 +16,7 @@ enum ComplicationKind: String, CaseIterable, Identifiable {
         case .gauge: return "TrioGaugeComplication"
         case .iob: return "TrioIobComplication"
         case .chart: return "TrioChartComplication"
+        case .trend: return "TrioTrendComplication"
         case .loop: return "TrioLoopComplication"
         }
     }
@@ -25,6 +27,7 @@ enum ComplicationKind: String, CaseIterable, Identifiable {
         case .gauge: return String(localized: "Trio Gauge", comment: "Name of the glucose ring watch complication")
         case .iob: return String(localized: "Trio IOB", comment: "Name of the insulin on board watch complication")
         case .chart: return String(localized: "Trio Chart", comment: "Name of the glucose chart watch complication")
+        case .trend: return String(localized: "Trio Trend", comment: "Name of the large glucose trend watch complication")
         case .loop: return String(localized: "Trio Loop", comment: "Name of the loop status watch complication")
         }
     }
@@ -51,6 +54,11 @@ enum ComplicationKind: String, CaseIterable, Identifiable {
                 localized: "Glucose, the Small Line and IOB next to the last three hours of readings. Rectangular slots only.",
                 comment: "Description of the glucose chart watch complication"
             )
+        case .trend:
+            return String(
+                localized: "Large glucose, trend arrow and change since the last reading over a full-width three-hour graph. Made for the large center slot.",
+                comment: "Description of the large glucose trend watch complication"
+            )
         case .loop:
             return String(
                 localized: "Shows if Trio is looping. Green: looped in the last 5 minutes. Yellow: up to 10 minutes ago. Red: longer ago. Below is the time of the last loop.",
@@ -61,7 +69,8 @@ enum ComplicationKind: String, CaseIterable, Identifiable {
 
     var slots: [ComplicationSlot] {
         switch self {
-        case .chart: return [.rectangular]
+        case .chart,
+             .trend: return [.rectangular]
         case .gauge: return [.corner, .circular, .rectangular]
         case .glucose,
              .iob,
@@ -157,7 +166,8 @@ struct ComplicationModel {
         case .iob: return displayedState.iob
         case .gauge: return glucoseText
         case .chart,
-             .glucose: return glucoseWithArrow
+             .glucose,
+             .trend: return glucoseWithArrow
         case .loop: return loopTimeText
         }
     }
@@ -262,7 +272,8 @@ struct ComplicationCircularContent: View {
         Group {
             switch model.kind {
             case .chart,
-                 .glucose:
+                 .glucose,
+                 .trend:
                 glucose
             case .gauge:
                 GlucoseRingGauge(model: model, fontSize: 16)
@@ -336,7 +347,8 @@ struct ComplicationCornerMain: View {
             case .gauge:
                 Text(model.cornerMainText).foregroundStyle(model.glucoseTextColor)
             case .chart,
-                 .glucose:
+                 .glucose,
+                 .trend:
                 model.glucoseWithArrowText
             }
         }
@@ -369,7 +381,8 @@ struct ComplicationCornerLabel: View {
                     : "COB \(model.cobText) · \(model.glucoseText)"
             )
         case .chart,
-             .glucose:
+             .glucose,
+             .trend:
             Text(model.cornerText)
         case .loop:
             Text("Loop \(model.loopTimeText)")
@@ -391,6 +404,8 @@ struct ComplicationRectangularContent: View {
                 iob
             case .chart:
                 chart
+            case .trend:
+                trend
             case .loop:
                 loop
             }
@@ -509,6 +524,32 @@ struct ComplicationRectangularContent: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+
+    /// Large center slot: glucose, arrow and delta on top, a full-width
+    /// three-hour graph underneath, and the reading age on the right.
+    private var trend: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(model.glucoseText)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(model.glucoseTextColor)
+                if !model.isStale {
+                    Text(model.displayedState.trendArrow)
+                        .font(.system(size: 20, weight: .semibold))
+                    Text(model.displayedState.delta)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(model.dimColor)
+                }
+                Spacer(minLength: 2)
+                Text(model.ageText)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(model.dimColor)
+            }
+            .layoutPriority(1)
+            ComplicationSparkline(model: model, showsTimeTicks: true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
 }
 
 struct ComplicationInlineContent: View {
@@ -531,7 +572,8 @@ struct ComplicationInlineContent: View {
         case .chart,
              .gauge,
              .glucose,
-             .loop:
+             .loop,
+             .trend:
             return model.isStale
                 ? "\(model.glucoseText) · \(model.ageText) ago"
                 : "\(model.glucoseWithArrow) \(model.displayedState.delta) · IOB \(model.displayedState.iob)"
@@ -563,6 +605,8 @@ private struct ComplicationChartScale {
 
 struct ComplicationSparkline: View {
     let model: ComplicationModel
+    /// Faint vertical ticks each hour; used by the full-width trend layout.
+    var showsTimeTicks = false
 
     private var history: [ComplicationPoint] { model.displayedState.history }
     private var band: ClosedRange<Double> { model.displayedState.inRangeBand }
@@ -594,6 +638,9 @@ struct ComplicationSparkline: View {
 
     @ViewBuilder private func chart(scale: ComplicationChartScale) -> some View {
         inRangeBand(scale: scale)
+        if showsTimeTicks {
+            hourTicks(scale: scale)
+        }
         Path { $0.addLines(history.map(scale.position(of:))) }
             .stroke(model.glucoseColor, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
         if let latest = history.last {
@@ -602,6 +649,19 @@ struct ComplicationSparkline: View {
                 .frame(width: 4, height: 4)
                 .position(scale.position(of: latest))
         }
+    }
+
+    private func hourTicks(scale: ComplicationChartScale) -> some View {
+        let hour: TimeInterval = 60 * 60
+        let end = timeRange.upperBound
+        let ticks = stride(from: end - hour, to: timeRange.lowerBound, by: -hour).map { scale.horizontalPosition(of: $0) }
+        return Path { path in
+            for x in ticks {
+                path.move(to: CGPoint(x: x, y: 0))
+                path.addLine(to: CGPoint(x: x, y: scale.size.height))
+            }
+        }
+        .stroke(Color.primary.opacity(0.18), style: StrokeStyle(lineWidth: 0.5, dash: [2, 2]))
     }
 
     private func inRangeBand(scale: ComplicationChartScale) -> some View {

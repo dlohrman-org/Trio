@@ -170,6 +170,10 @@ struct TrioChartComplication: Widget {
     var body: some WidgetConfiguration { complicationConfiguration(for: .chart) }
 }
 
+struct TrioTrendComplication: Widget {
+    var body: some WidgetConfiguration { complicationConfiguration(for: .trend) }
+}
+
 struct TrioLoopComplication: Widget {
     var body: some WidgetConfiguration { complicationConfiguration(for: .loop) }
 }
@@ -280,6 +284,7 @@ struct TrioWatchComplication: Widget {
         TrioGaugeComplication()
         TrioIobComplication()
         TrioChartComplication()
+        TrioTrendComplication()
         TrioLoopComplication()
         TrioWatchComplication()
     }
