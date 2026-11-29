@@ -1,0 +1,258 @@
+import CoreData
+import Foundation
+import Observation
+
+/// Data behind the unfolded iPhone Duo dashboard pane.
+///
+/// Reads up to 14 days of glucose and carbs on a background Core Data context,
+/// then computes range stats, an hourly profile and insights off the main thread.
+@MainActor @Observable final class DuoDashboardModel {
+    enum Range: String, CaseIterable, Identifiable, Sendable {
+        case day
+        case week
+        case twoWeeks
+
+        var id: String { rawValue }
+
+        var days: Int {
+            switch self {
+            case .day: return 1
+            case .week: return 7
+            case .twoWeeks: return 14
+            }
+        }
+
+        var shortName: String {
+            switch self {
+            case .day: return String(localized: "24h", comment: "Duo dashboard range: last 24 hours")
+            case .week: return String(localized: "7d", comment: "Duo dashboard range: last 7 days")
+            case .twoWeeks: return String(localized: "14d", comment: "Duo dashboard range: last 14 days")
+            }
+        }
+
+        var scopeName: String {
+            switch self {
+            case .day: return String(localized: "over the last 24 hours")
+            case .week: return String(localized: "over the last 7 days")
+            case .twoWeeks: return String(localized: "over the last 14 days")
+            }
+        }
+    }
+
+    struct Stats: Sendable {
+        var readingCount = 0
+        var veryLowPct = 0.0
+        var lowPct = 0.0
+        var inRangePct = 0.0
+        var highPct = 0.0
+        var veryHighPct = 0.0
+        var mean: Double?
+        var sd: Double?
+        /// Share of expected 5-minute readings actually present.
+        var coveragePct = 0.0
+
+        var hasData: Bool { mean != nil }
+        var belowPct: Double { veryLowPct + lowPct }
+        var abovePct: Double { highPct + veryHighPct }
+        var cvPct: Double? {
+            guard let mean, let sd, mean > 0 else { return nil }
+            return sd / mean * 100
+        }
+
+        /// Glucose Management Indicator (Bergenstal 2018), from mean mg/dL.
+        var gmiPct: Double? { mean.map { 3.31 + 0.02392 * $0 } }
+    }
+
+    /// One hour of the day across the selected range (median and quartiles, mg/dL).
+    struct HourProfile: Sendable, Identifiable {
+        var id: Int { hour }
+        let hour: Int
+        let p10: Double
+        let p25: Double
+        let median: Double
+        let p75: Double
+        let p90: Double
+    }
+
+    var range: Range = .week {
+        didSet { if oldValue != range { Task { await recompute() } } }
+    }
+
+    private(set) var stats = Stats()
+    private(set) var profile: [HourProfile] = []
+    private(set) var insights = DuoInsightEngine.Output()
+    private(set) var summary: String?
+    private(set) var summaryUsesModel = false
+    private(set) var isLoading = false
+    private(set) var lastRefresh: Date?
+
+    @ObservationIgnored private var readings: [GlucoseReading] = []
+    @ObservationIgnored private var carbs: [DuoInsightEngine.CarbEvent] = []
+    @ObservationIgnored private var carbRatios: [DuoInsightEngine.ScheduleSegment] = []
+    @ObservationIgnored private var basalRates: [DuoInsightEngine.ScheduleSegment] = []
+    @ObservationIgnored private var timeInRangeType: TimeInRangeType = .timeInTightRange
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+
+    /// Reads at most every 5 minutes unless forced; new readings barely move multi-day stats.
+    func refresh(
+        carbRatios: CarbRatios?,
+        basalProfile: [BasalProfileEntry],
+        timeInRangeType: TimeInRangeType,
+        force: Bool = false
+    ) {
+        if !force, let lastRefresh, Date().timeIntervalSince(lastRefresh) < 5 * 60 { return }
+        self.timeInRangeType = timeInRangeType
+        self.carbRatios = (carbRatios?.schedule ?? []).map {
+            DuoInsightEngine.ScheduleSegment(startMinute: $0.offset, value: NSDecimalNumber(decimal: $0.ratio).doubleValue)
+        }
+        self.basalRates = basalProfile.map {
+            DuoInsightEngine.ScheduleSegment(startMinute: $0.minutes, value: NSDecimalNumber(decimal: $0.rate).doubleValue)
+        }
+
+        refreshTask?.cancel()
+        refreshTask = Task {
+            isLoading = true
+            defer { isLoading = false }
+            do {
+                let fetched = try await Self.fetch(days: DuoInsightEngine.windowDays)
+                guard !Task.isCancelled else { return }
+                readings = fetched.readings
+                carbs = fetched.carbs
+                lastRefresh = Date()
+                await recompute()
+            } catch {
+                warning(.ui, "Duo dashboard fetch failed", error: error)
+            }
+        }
+    }
+
+    private func recompute() async {
+        let range = self.range
+        let readings = self.readings
+        let carbs = self.carbs
+        let carbRatios = self.carbRatios
+        let basalRates = self.basalRates
+        let tirType = self.timeInRangeType
+
+        let result = await Task.detached(priority: .utility) {
+            let start = Date().addingTimeInterval(-Double(range.days) * 86400)
+            let inRange = readings.filter { $0.date >= start }
+            let stats = Self.computeStats(inRange, days: range.days, timeInRangeType: tirType)
+            let profile = Self.computeProfile(inRange)
+            let insights = DuoInsightEngine.analyze(.init(
+                readings: readings,
+                carbs: carbs,
+                carbRatios: carbRatios,
+                basalRates: basalRates
+            ))
+            return (stats, profile, insights)
+        }.value
+
+        stats = result.0
+        profile = result.1
+        insights = result.2
+
+        guard stats.hasData else {
+            summary = nil
+            return
+        }
+        let facts = DuoInsightNarrator.Facts(
+            rangeName: range.scopeName,
+            timeInRangePct: stats.inRangePct,
+            belowPct: stats.belowPct,
+            veryLowPct: stats.veryLowPct,
+            abovePct: stats.abovePct,
+            cvPct: stats.cvPct,
+            gmiPct: stats.gmiPct,
+            patterns: insights.insights.prefix(3).map { DuoDashboardText.patternSentence($0) }
+        )
+        let narrated = await DuoInsightNarrator.summary(for: facts)
+        guard self.range == range else { return }
+        summary = narrated.text
+        summaryUsesModel = narrated.usedModel
+    }
+
+    // MARK: - Fetch
+
+    private nonisolated static func fetch(days: Int) async throws
+        -> (readings: [GlucoseReading], carbs: [DuoInsightEngine.CarbEvent])
+    {
+        let context = CoreDataStack.shared.newTaskContext()
+        context.name = "DuoDashboardModel.fetch"
+        let start = Calendar.current.date(byAdding: .day, value: -(days + 1), to: Date()) ?? Date()
+
+        return try await context.perform {
+            let glucoseRequest = NSFetchRequest<NSDictionary>(entityName: "GlucoseStored")
+            glucoseRequest.predicate = NSPredicate(format: "date >= %@", start as NSDate)
+            glucoseRequest.resultType = .dictionaryResultType
+            glucoseRequest.propertiesToFetch = ["glucose", "date"]
+            glucoseRequest.sortDescriptors = [NSSortDescriptor(key: "date", ascending: true)]
+            let readings = try context.fetch(glucoseRequest).compactMap { row -> GlucoseReading? in
+                guard let value = (row["glucose"] as? NSNumber)?.intValue, value > 0,
+                      let date = row["date"] as? Date else { return nil }
+                return GlucoseReading(value: value, date: date)
+            }
+
+            let carbRequest = NSFetchRequest<NSDictionary>(entityName: "CarbEntryStored")
+            carbRequest.predicate = NSPredicate(format: "date >= %@ AND isFPU != YES AND carbs > 0", start as NSDate)
+            carbRequest.resultType = .dictionaryResultType
+            carbRequest.propertiesToFetch = ["carbs", "date"]
+            let carbs = try context.fetch(carbRequest).compactMap { row -> DuoInsightEngine.CarbEvent? in
+                guard let grams = (row["carbs"] as? NSNumber)?.doubleValue,
+                      let date = row["date"] as? Date else { return nil }
+                return DuoInsightEngine.CarbEvent(date: date, grams: grams)
+            }
+            return (readings, carbs)
+        }
+    }
+
+    // MARK: - Math
+
+    nonisolated static func computeStats(_ readings: [GlucoseReading], days: Int, timeInRangeType: TimeInRangeType) -> Stats {
+        guard !readings.isEmpty else { return Stats() }
+        let distribution = GlucoseDailyDistributionStats.compute(
+            date: Date(),
+            readings: readings,
+            highLimit: 180,
+            timeInRangeType: timeInRangeType
+        )
+        let values = readings.map { Double($0.value) }
+        let mean = values.reduce(0, +) / Double(values.count)
+        let variance = values.count > 1
+            ? values.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(values.count - 1)
+            : 0
+        var stats = Stats()
+        stats.readingCount = readings.count
+        stats.veryLowPct = distribution.veryLowPct
+        stats.lowPct = distribution.lowPct
+        stats.inRangePct = distribution.inRangePct
+        stats.highPct = distribution.highPct
+        stats.veryHighPct = distribution.veryHighPct
+        stats.mean = mean
+        stats.sd = variance.squareRoot()
+        stats.coveragePct = min(100, Double(readings.count) / Double(days * 288) * 100)
+        return stats
+    }
+
+    nonisolated static func computeProfile(_ readings: [GlucoseReading]) -> [HourProfile] {
+        let calendar = Calendar.current
+        let byHour = Dictionary(grouping: readings) { calendar.component(.hour, from: $0.date) }
+        return (0 ..< 24).compactMap { hour in
+            guard let values = byHour[hour]?.map({ Double($0.value) }).sorted(), values.count >= 6 else { return nil }
+            func percentile(_ p: Double) -> Double {
+                let position = p * Double(values.count - 1)
+                let lower = Int(position)
+                let upper = min(lower + 1, values.count - 1)
+                return values[lower] + (values[upper] - values[lower]) * (position - Double(lower))
+            }
+            return HourProfile(
+                hour: hour,
+                p10: percentile(0.10),
+                p25: percentile(0.25),
+                median: percentile(0.5),
+                p75: percentile(0.75),
+                p90: percentile(0.90)
+            )
+        }
+    }
+}

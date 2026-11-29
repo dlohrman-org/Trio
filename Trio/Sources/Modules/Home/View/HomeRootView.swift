@@ -13,6 +13,7 @@ extension Home {
         @Environment(AppState.self) var appState
 
         @State var state = StateModel()
+        @State var duoDashboardModel = DuoDashboardModel()
 
         @State var settingsPath = NavigationPath()
         @State var settingsSearchHighlight = SettingsSearchHighlight()
@@ -199,6 +200,42 @@ extension Home {
             .padding(.trailing, 16)
         }
 
+        /// Narrowest window that gets the two-pane layout; wider than any iPhone in portrait.
+        static let duoSplitMinWidth: CGFloat = 600
+
+        @ViewBuilder func duoDashboard() -> some View {
+            DuoDashboardView(
+                state: state,
+                model: duoDashboardModel,
+                openSetting: { setting in
+                    selectedTab = 3
+                    settingsPath.append(SearchResultTarget(
+                        screen: setting == .basal ? .basalProfileEditor : .crEditor,
+                        scrollLabel: ""
+                    ))
+                },
+                openStatistics: {
+                    selectedTab = 3
+                    settingsPath.append(SearchResultTarget(screen: .statistics, scrollLabel: ""))
+                }
+            )
+            .task(id: state.glucoseFromPersistence.last?.date) {
+                refreshDuoDashboard(force: false)
+            }
+            .refreshable {
+                refreshDuoDashboard(force: true)
+            }
+        }
+
+        func refreshDuoDashboard(force: Bool) {
+            duoDashboardModel.refresh(
+                carbRatios: state.fileStorage?.retrieve(OpenAPS.Settings.carbRatios, as: CarbRatios.self),
+                basalProfile: state.basalProfile,
+                timeInRangeType: state.settingsManager?.settings.timeInRangeType ?? .timeInTightRange,
+                force: force
+            )
+        }
+
         @ViewBuilder func mainViewElements(_ geo: GeometryProxy) -> some View {
             // viewport-sized content: rubber-bands for the pull-down, never scrolls
             ScrollView(.vertical, showsIndicators: false) {
@@ -275,10 +312,26 @@ extension Home {
         }
 
         @ViewBuilder func mainView() -> some View {
-            GeometryReader { geo in
-                mainViewElements(geo)
-                    // fixed zones bust beyond XXL; cap dashboard type size
-                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            GeometryReader { outer in
+                if outer.size.width >= Self.duoSplitMinWidth {
+                    // unfolded iPhone Duo (or any wide window): live data left, dashboard right
+                    HStack(spacing: 0) {
+                        GeometryReader { geo in
+                            mainViewElements(geo)
+                                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                        }
+                        .frame(width: max(390, outer.size.width * 0.5))
+
+                        Divider()
+
+                        duoDashboard()
+                            .background(appState.trioBackgroundColor(for: colorScheme))
+                    }
+                } else {
+                    mainViewElements(outer)
+                        // fixed zones bust beyond XXL; cap dashboard type size
+                        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                }
             }
             // no inline text input here; a stale keyboard inset must never shrink the zone budget
             .ignoresSafeArea(.keyboard, edges: .bottom)
