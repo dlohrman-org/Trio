@@ -13,7 +13,18 @@ jobs:
 
     steps:
       - name: Select Xcode version
-        run: sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
+        # iPhone Duo needs the iOS 27.1 SDK (Xcode 27.1+) for the full-display layout.
+        # Picks the newest non-beta Xcode 27.x >= 27.1; falls back to 27.0 with a warning.
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_27.*.app 2>/dev/null | grep -vi beta | grep -v 'Xcode_27\.0' | sort -V | tail -1)
+          if [ -z "$XCODE" ]; then
+            XCODE=/Applications/Xcode_27.0.app
+            echo "::warning title=Xcode 27.1 not found::Building with Xcode 27.0 (iOS 27.0 SDK). On iPhone Duo the app resizes but won't use the full inner display."
+          fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          XCODE_VER=$(basename "$XCODE" .app | sed 's/^Xcode_//')
+          echo "XCODE_VER=$XCODE_VER" >> "$GITHUB_ENV"
+          xcodebuild -version
 
       - name: Checkout code
         uses: actions/checkout@v5
@@ -25,9 +36,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: AlgorithmPackage/.build
-          key: ${{ runner.os }}-xcode27.0-spm-algorithm-${{ hashFiles('AlgorithmPackage/Package.swift', 'AlgorithmPackage/Package.resolved') }}
+          key: ${{ runner.os }}-xcode${{ env.XCODE_VER }}-spm-algorithm-${{ hashFiles('AlgorithmPackage/Package.swift', 'AlgorithmPackage/Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-xcode27.0-spm-algorithm-
+            ${{ runner.os }}-xcode${{ env.XCODE_VER }}-spm-algorithm-
 
       - name: Show Swift version
         run: swift --version
@@ -42,7 +53,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: AlgorithmPackage/.build
-          key: ${{ runner.os }}-xcode27.0-spm-algorithm-${{ hashFiles('AlgorithmPackage/Package.swift', 'AlgorithmPackage/Package.resolved') }}
+          key: ${{ runner.os }}-xcode${{ env.XCODE_VER }}-spm-algorithm-${{ hashFiles('AlgorithmPackage/Package.swift', 'AlgorithmPackage/Package.resolved') }}
 
       - name: Annotate algorithm package results
         if: always()
@@ -82,7 +93,18 @@ jobs:
 
     steps:
       - name: Select Xcode version
-        run: sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
+        # iPhone Duo needs the iOS 27.1 SDK (Xcode 27.1+) for the full-display layout.
+        # Picks the newest non-beta Xcode 27.x >= 27.1; falls back to 27.0 with a warning.
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_27.*.app 2>/dev/null | grep -vi beta | grep -v 'Xcode_27\.0' | sort -V | tail -1)
+          if [ -z "$XCODE" ]; then
+            XCODE=/Applications/Xcode_27.0.app
+            echo "::warning title=Xcode 27.1 not found::Building with Xcode 27.0 (iOS 27.0 SDK). On iPhone Duo the app resizes but won't use the full inner display."
+          fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          XCODE_VER=$(basename "$XCODE" .app | sed 's/^Xcode_//')
+          echo "XCODE_VER=$XCODE_VER" >> "$GITHUB_ENV"
+          xcodebuild -version
 
       - name: Checkout code
         uses: actions/checkout@v5
@@ -106,10 +128,10 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ~/Library/Developer/Xcode/DerivedData
-          key: ${{ runner.os }}-xcode27.0-dd-${{ hashFiles('**/Package.resolved', '.submodule-status') }}-${{ github.sha }}
+          key: ${{ runner.os }}-xcode${{ env.XCODE_VER }}-dd-${{ hashFiles('**/Package.resolved', '.submodule-status') }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-xcode27.0-dd-${{ hashFiles('**/Package.resolved', '.submodule-status') }}-
-            ${{ runner.os }}-xcode27.0-dd-
+            ${{ runner.os }}-xcode${{ env.XCODE_VER }}-dd-${{ hashFiles('**/Package.resolved', '.submodule-status') }}-
+            ${{ runner.os }}-xcode${{ env.XCODE_VER }}-dd-
 
       # SwiftFormat is built from source by the Xcode build phase via
       # `swift run --package-path BuildTools`. Cache its build dir so that
@@ -118,9 +140,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: BuildTools/.build
-          key: ${{ runner.os }}-xcode27.0-buildtools-${{ hashFiles('BuildTools/Package.swift', 'BuildTools/Package.resolved') }}
+          key: ${{ runner.os }}-xcode${{ env.XCODE_VER }}-buildtools-${{ hashFiles('BuildTools/Package.swift', 'BuildTools/Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-xcode27.0-buildtools-
+            ${{ runner.os }}-xcode${{ env.XCODE_VER }}-buildtools-
 
       - name: List available simulators
         run: xcrun simctl list devices available
@@ -241,7 +263,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: ~/Library/Developer/Xcode/DerivedData
-          key: ${{ runner.os }}-xcode27.0-dd-${{ hashFiles('**/Package.resolved', '.submodule-status') }}-${{ github.sha }}
+          key: ${{ runner.os }}-xcode${{ env.XCODE_VER }}-dd-${{ hashFiles('**/Package.resolved', '.submodule-status') }}-${{ github.sha }}
 
       - name: Wait for simulator boot
         run: |

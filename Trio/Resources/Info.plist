@@ -82,13 +82,13 @@
 	<key>NSCalendarsUsageDescription</key>
 	<string>Calendar is used to create new glucose events.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Camera is used to scan the code on your Dexcom sensor packaging.</string>
+	<string>Trio uses the camera to scan the code on your Dexcom sensor packaging and to photograph meals for carb estimates. Meal photos stay on your iPhone.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Contact is used to create a Apple Watch complication</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>For authorized access to bolus</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Health App is used to store blood glucose, carbs and insulin</string>
+	<string>Trio stores glucose, carbs and insulin in Health, and reads workouts, sleep, heart rate variability, resting heart rate and steps to show how they affect your glucose.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Health App is used to store blood glucose, carbs and insulin</string>
 	<key>NSHumanReadableCopyright</key>

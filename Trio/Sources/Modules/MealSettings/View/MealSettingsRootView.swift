@@ -365,6 +365,9 @@ extension MealSettings {
                         }
                     )
                 }
+
+                FoodPhotoSettingsSection()
+                    .listRowBackground(Color.chart)
             }
             .listSectionSpacing(sectionSpacing)
             .sheet(isPresented: $shouldDisplayHint) {

@@ -25,6 +25,7 @@ extension Treatments {
         @State private var pushed: Bool = false
         @State private var debounce: DispatchWorkItem?
         @State private var showFatProteinOrderBanner = false
+        @State private var showFoodPhoto = false
 
         /// Check whether the on-screen keyboard is currently up.
         @State private var isKeyboardVisible = false
@@ -126,6 +127,16 @@ extension Treatments {
         @ViewBuilder private func carbsTextField() -> some View {
             HStack {
                 Text("Carbs")
+                if FoodPhotoEstimator.isSupported {
+                    Button {
+                        showFoodPhoto = true
+                    } label: {
+                        Image(systemName: "camera.viewfinder")
+                            .font(.title3)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(Text("Estimate carbs from a photo"))
+                }
                 Spacer()
                 TextFieldWithToolBar(
                     text: $state.carbs,
@@ -139,6 +150,19 @@ extension Treatments {
                 )
                 .focused($focusedField, equals: .carbs)
                 .onChange(of: state.carbs) {
+                    handleDebouncedInput()
+                }
+            }
+            .sheet(isPresented: $showFoodPhoto) {
+                FoodPhotoView(includeFatProtein: state.useFPUconversion) { carbs, fat, protein, note in
+                    state.carbs = Decimal(carbs)
+                    if state.useFPUconversion {
+                        state.fat = Decimal(fat)
+                        state.protein = Decimal(protein)
+                    }
+                    if state.note.isEmpty, !note.isEmpty {
+                        state.note = String(note.prefix(60))
+                    }
                     handleDebouncedInput()
                 }
             }

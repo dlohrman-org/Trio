@@ -13,6 +13,7 @@ extension Home {
         @Environment(AppState.self) var appState
 
         @State var state = StateModel()
+        @State var duoDashboardModel = DuoDashboardModel()
 
         @State var settingsPath = NavigationPath()
         @State var settingsSearchHighlight = SettingsSearchHighlight()
@@ -199,6 +200,69 @@ extension Home {
             .padding(.trailing, 16)
         }
 
+        /// Narrowest window that gets the two-pane layout; wider than any iPhone in portrait.
+        static let duoSplitMinWidth: CGFloat = 600
+
+        @ViewBuilder func duoDashboard() -> some View {
+            DuoDashboardView(
+                state: state,
+                model: duoDashboardModel,
+                openSetting: { setting in
+                    openDuoDestination(setting == .basal ? .basal : .carbRatio)
+                },
+                openDestination: { openDuoDestination($0) },
+                connectHealth: {
+                    Task {
+                        await duoDashboardModel.connectHealth(
+                            fileStorage: state.fileStorage,
+                            basalProfile: state.basalProfile,
+                            timeInRangeType: state.settingsManager?.settings.timeInRangeType ?? .timeInTightRange,
+                            units: state.units
+                        )
+                    }
+                },
+                openStatistics: {
+                    selectedTab = 3
+                    settingsPath.append(SearchResultTarget(screen: .statistics, scrollLabel: ""))
+                }
+            )
+            .task(id: state.glucoseFromPersistence.last?.date) {
+                refreshDuoDashboard(force: false)
+            }
+            .refreshable {
+                refreshDuoDashboard(force: true)
+            }
+        }
+
+        func refreshDuoDashboard(force: Bool) {
+            duoDashboardModel.refresh(
+                fileStorage: state.fileStorage,
+                basalProfile: state.basalProfile,
+                timeInRangeType: state.settingsManager?.settings.timeInRangeType ?? .timeInTightRange,
+                units: state.units,
+                force: force
+            )
+        }
+
+        func openDuoDestination(_ destination: DuoSettingsAdvisor.Destination) {
+            let screen: Screen
+            switch destination {
+            case .basal: screen = .basalProfileEditor
+            case .carbRatio: screen = .crEditor
+            case .isf: screen = .isfEditor
+            case .targets: screen = .targetsEditor
+            case .unitsAndLimits: screen = .unitsAndLimits
+            case .smb: screen = .smbSettings
+            case .autosens: screen = .autosensSettings
+            case .dynamicISF: screen = .dynamicISF
+            case .algorithmAdvanced: screen = .algorithmAdvancedSettings
+            case .targetBehavior: screen = .targetBehavior
+            case .meal: screen = .mealSettings
+            }
+            selectedTab = 3
+            settingsPath.append(SearchResultTarget(screen: screen, scrollLabel: ""))
+        }
+
         @ViewBuilder func mainViewElements(_ geo: GeometryProxy) -> some View {
             // viewport-sized content: rubber-bands for the pull-down, never scrolls
             ScrollView(.vertical, showsIndicators: false) {
@@ -275,10 +339,26 @@ extension Home {
         }
 
         @ViewBuilder func mainView() -> some View {
-            GeometryReader { geo in
-                mainViewElements(geo)
-                    // fixed zones bust beyond XXL; cap dashboard type size
-                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            GeometryReader { outer in
+                if outer.size.width >= Self.duoSplitMinWidth {
+                    // unfolded iPhone Duo (or any wide window): live data left, dashboard right
+                    HStack(spacing: 0) {
+                        GeometryReader { geo in
+                            mainViewElements(geo)
+                                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                        }
+                        .frame(width: max(390, outer.size.width * 0.5))
+
+                        Divider()
+
+                        duoDashboard()
+                            .background(appState.trioBackgroundColor(for: colorScheme))
+                    }
+                } else {
+                    mainViewElements(outer)
+                        // fixed zones bust beyond XXL; cap dashboard type size
+                        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                }
             }
             // no inline text input here; a stale keyboard inset must never shrink the zone budget
             .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -459,7 +539,7 @@ extension Home {
         /// portrait-only, so other iPhones have no side insets and keep the bottom bar.
         private func treatmentButtonPosition(in geo: GeometryProxy) -> CGPoint {
             let insets = geo.safeAreaInsets
-            guard UIDevice.current.userInterfaceIdiom == .phone, insets.leading + insets.trailing > 0 else {
+            guard insets.leading + insets.trailing > 0 else {
                 return CGPoint(x: geo.size.width / 2, y: geo.size.height - 52)
             }
             // rail centre is 48 pt in from the screen edge, the dead slot 156 pt up
