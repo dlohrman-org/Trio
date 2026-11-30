@@ -287,6 +287,12 @@ struct TrioWatchComplication: Widget {
         TrioTrendComplication()
         TrioLoopComplication()
         TrioWatchComplication()
+        TermGlucoseComplication()
+        TermSolarComplication()
+        TermLockComplication()
+        TermHeartComplication()
+        TermWeatherComplication()
+        TermBadgeComplication()
     }
 }
 

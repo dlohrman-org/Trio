@@ -1,3 +1,4 @@
+import HealthKit
 import SwiftUI
 import UserNotifications
 import WatchKit
@@ -12,6 +13,14 @@ import WatchKit
         _ = WatchCGMHost.shared
         WatchNotificationHandler.shared.configure()
         WatchLogger.shared.info(.lifecycle, "App launched")
+        Self.requestHeartRateAccess()
+    }
+
+    /// The "Term Heart Rate" complication reads heart rate from Health; the
+    /// permission prompt can only come from the app, so ask once here.
+    private static func requestHeartRateAccess() {
+        guard HKHealthStore.isHealthDataAvailable() else { return }
+        HKHealthStore().requestAuthorization(toShare: nil, read: [HKQuantityType(.heartRate)]) { _, _ in }
     }
 
     var body: some Scene {

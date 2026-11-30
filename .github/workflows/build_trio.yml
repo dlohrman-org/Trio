@@ -249,6 +249,24 @@ jobs:
           # Several patches may be added per submodule.
           # Adding comments (#) is strongly recommended to easily tell the individual patches apart.
 
+      - name: Inject Home Assistant credentials for watch complications
+        env:
+          HA_URL: ${{ secrets.HA_URL }}
+          HA_TOKEN: ${{ secrets.HA_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          url = os.environ.get("HA_URL", "").strip().rstrip("/")
+          token = os.environ.get("HA_TOKEN", "").strip()
+          if not url or not token:
+              print("::warning::HA_URL or HA_TOKEN secret missing; Term complications will show placeholders.")
+          with open("Trio Watch Complication/HASecrets.swift", "w") as f:
+              f.write("enum HASecrets {\n")
+              f.write(f"    static let baseURL = {json.dumps(url, ensure_ascii=False)}\n")
+              f.write(f"    static let token = {json.dumps(token, ensure_ascii=False)}\n")
+              f.write("}\n")
+          PY
+
       # Optional: silence the startup warning shown on builds made from a branch other
       # than main. Off unless you deliberately set the repository variable
       # DEV_BRANCH_WARNING_DISABLED to true (Settings > Secrets and variables > Actions
