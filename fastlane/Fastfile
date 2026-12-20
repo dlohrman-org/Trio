@@ -174,9 +174,18 @@ platform :ios do
       end
     end
 
-    stale = missing_app_group.call
+    # The complication reads heart rate, so its profile must carry HealthKit too
+    healthkit_identifiers = ["#{BUNDLE_ID}.watchkitapp.TrioWatchComplication"]
+    missing_healthkit = lambda do
+      healthkit_identifiers.reject do |id|
+        profile = FastlaneCore::ProvisioningProfile.parse(ENV["sigh_#{id}_appstore_profile-path"])
+        profile.dig("Entitlements", "com.apple.developer.healthkit") == true
+      end
+    end
+
+    stale = (missing_app_group.call + missing_healthkit.call).uniq
     unless stale.empty?
-      UI.important("Regenerating profiles without #{app_group}: #{stale.join(', ')}")
+      UI.important("Regenerating profiles missing #{app_group} or HealthKit: #{stale.join(', ')}")
       match(
         type: "appstore",
         force: true,
@@ -184,6 +193,12 @@ platform :ios do
         git_basic_authorization: Base64.strict_encode64("#{GITHUB_REPOSITORY_OWNER}:#{GH_PAT}"),
         app_identifier: stale
       )
+      still_missing_healthkit = missing_healthkit.call
+      unless still_missing_healthkit.empty?
+        message = "Add the HealthKit capability to Trio Watch Complication (#{still_missing_healthkit.join(', ')}) by running the '2. Add Identifiers' workflow, then run the build again."
+        $stdout.puts "::error::\u274C #{message}"
+        UI.user_error!(message)
+      end
       still_missing = missing_app_group.call
       unless still_missing.empty?
         names = still_missing.map { |id| "#{app_group_identifiers[id]} (#{id})" }.join(", ")
