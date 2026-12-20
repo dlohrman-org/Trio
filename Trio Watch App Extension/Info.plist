@@ -4,6 +4,8 @@
 <dict>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Shows your latest heart rate on the watch face.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Health App is used to store blood glucose, carbs and insulin</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>
