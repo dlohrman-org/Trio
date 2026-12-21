@@ -459,7 +459,7 @@ extension Home {
         /// portrait-only, so other iPhones have no side insets and keep the bottom bar.
         private func treatmentButtonPosition(in geo: GeometryProxy) -> CGPoint {
             let insets = geo.safeAreaInsets
-            guard UIDevice.current.userInterfaceIdiom == .phone, insets.leading + insets.trailing > 0 else {
+            guard insets.leading + insets.trailing > 0 else {
                 return CGPoint(x: geo.size.width / 2, y: geo.size.height - 52)
             }
             // rail centre is 48 pt in from the screen edge, the dead slot 156 pt up

@@ -361,7 +361,10 @@ public struct TextFieldWithToolBarString: UIViewRepresentable {
     ///   - context: The SwiftUI context that contains the coordinator for handling button actions.
     /// - Returns: A configured UIToolbar with clear and dismiss buttons.
     private func createToolbar(for textField: UITextField, context: Context) -> UIToolbar {
-        let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 50))
+        // Width is managed by the keyboard host (it changes when iPhone Duo folds/unfolds),
+        // so start narrow and let autoresizing stretch it instead of reading UIScreen.main.
+        let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 50))
+        toolbar.autoresizingMask = [.flexibleWidth]
         let flexibleSpace = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
         let doneButton = UIBarButtonItem(
             image: UIImage(systemName: "keyboard.chevron.compact.down"),

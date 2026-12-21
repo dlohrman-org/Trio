@@ -23,16 +23,10 @@ struct Popup<T: View>: ViewModifier {
             if isPresented {
                 popup
                     .animation(.spring())
-                    .transition(.offset(x: 0, y: direction.offset(popupFrame: geometry.frame(in: .global))))
+                    .transition(.offset(x: 0, y: direction.offset(in: geometry)))
                     .frame(width: geometry.size.width, height: geometry.size.height, alignment: alignment)
             }
         }
-    }
-}
-
-private extension GeometryProxy {
-    var belowScreenEdge: CGFloat {
-        UIScreen.main.bounds.height - frame(in: .global).minY
     }
 }
 
@@ -41,14 +35,15 @@ extension Popup {
         case top
         case bottom
 
-        func offset(popupFrame: CGRect) -> CGFloat {
+        /// Distance needed to move the popup fully outside its container (plus the
+        /// safe area), measured from the live geometry so it stays correct as the
+        /// window resizes on iPhone Duo or in iPhone Mirroring.
+        func offset(in geometry: GeometryProxy) -> CGFloat {
             switch self {
             case .top:
-                let aboveScreenEdge = -popupFrame.maxY
-                return aboveScreenEdge
+                return -(geometry.size.height + geometry.safeAreaInsets.top)
             case .bottom:
-                let belowScreenEdge = UIScreen.main.bounds.height - popupFrame.minY
-                return belowScreenEdge
+                return geometry.size.height + geometry.safeAreaInsets.bottom
             }
         }
     }
